@@ -1432,6 +1432,7 @@ __maybe_unused static void adc_stm32_disable_eoc_it(ADC_TypeDef *adc)
 	LL_ADC_DisableIT_EOC(adc);
 #endif
 }
+static volatile bool in_resume = 1;
 
 #ifdef CONFIG_ADC_STM32_VREFINT_CALIBRATE
 static int adc_stm32_convert_poll(const struct device *dev, uint16_t *raw)
@@ -1453,9 +1454,31 @@ static int adc_stm32_convert_poll(const struct device *dev, uint16_t *raw)
 	adc_stm32_reg_eoc_clear(adc);
 	adc_stm32_start_conversion(dev);
 
-	if (!WAIT_FOR(adc_stm32_reg_eoc_is_set(adc), ADC_STM32_EOC_TIMEOUT_US,
-		      k_busy_wait(ADC_STM32_POLL_INTERVAL_US))) {
-		return -EIO;
+	{
+		uint32_t cycle_start = k_cycle_get_32();
+
+		if (!WAIT_FOR(adc_stm32_reg_eoc_is_set(adc), ADC_STM32_EOC_TIMEOUT_US,
+			      k_busy_wait(ADC_STM32_POLL_INTERVAL_US))) {
+			extern volatile uint8_t state_global;
+			extern uint32_t get_acc_lptim(void);
+			extern uint32_t get_counter(void);
+			extern uint32_t get_irqs(void);
+			extern uint32_t get_arr(void);
+
+			LOG_ERR("Error detect at point 1: start: %u, current: %u, in_resume=%d, low_power_state=%d",
+				cycle_start,
+				k_cycle_get_32(),
+				in_resume,
+				state_global
+				);
+			LOG_ERR("LPTIM info: acc_lptim=%d, arr=%d, arr_cnt=%d, lptim_irqs=%08x",
+				get_acc_lptim(),
+				get_arr(),
+				get_counter(),
+				get_irqs()
+				);
+			return -EIO;
+		}
 	}
 
 	*raw = (uint16_t)LL_ADC_REG_ReadConversionData32(adc);
@@ -2600,8 +2623,10 @@ static int adc_stm32_pm_action(const struct device *dev,
 		if (err != 0) {
 			return err;
 		}
-
-		return adc_sub_stm32_resume(dev);
+		in_resume = true;
+		err = adc_sub_stm32_resume(dev);
+		in_resume = false;
+		return err;
 	case PM_DEVICE_ACTION_SUSPEND:
 		return adc_stm32_suspend_setup(dev);
 	default:

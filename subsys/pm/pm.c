@@ -168,7 +168,7 @@ bool pm_state_force(uint8_t cpu, const struct pm_state_info *info)
 
 	return true;
 }
-
+volatile enum pm_state state_global;
 bool pm_system_suspend(int32_t kernel_ticks)
 {
 	uint8_t id = CPU_ID;
@@ -268,6 +268,7 @@ bool pm_system_suspend(int32_t kernel_ticks)
 	}
 	/* pm_system_resume() clears z_cpus_pm_state[id] before the exit trace. */
 	enum pm_state state = z_cpus_pm_state[id]->state;
+	state_global = state;
 
 	pm_state_set(state, z_cpus_pm_state[id]->substate_id);
 

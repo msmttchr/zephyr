@@ -24,7 +24,7 @@
 #include <zephyr/tracing/tracing.h>
 
 #include <zephyr/spinlock.h>
-
+#undef ZERO_LATENCY
 /* Define for grep-ability, even though this will not be used */
 #define DT_DRV_COMPAT st_stm32_lptim
 
@@ -115,7 +115,10 @@ static uint32_t stdby_timer_pre_stdby;
 static const struct device *stdby_timer = DEVICE_DT_GET(DT_CHOSEN(st_lptim_stdby_timer));
 
 #endif /* CONFIG_STM32_LPTIM_STDBY_TIMER */
-
+uint32_t get_acc_lptim(void)
+{
+	return  accumulated_lptim_cnt;
+}
 /**
  * @brief Enable autonomous clock for the LPTIM instance in use
  *
@@ -292,7 +295,18 @@ static inline uint32_t z_clock_lptim_getcounter(void)
 	} while (lp_time != lp_time_prev_read);
 	return lp_time;
 }
-
+uint32_t get_counter(void)
+{
+	return z_clock_lptim_getcounter();
+}
+uint32_t get_arr(void)
+{
+	return LL_LPTIM_GetAutoReload(LPTIM);
+}
+uint32_t get_irqs(void)
+{
+	return LPTIM->ISR;
+}
 /*
  * Request a new autoreload value.
  *
@@ -351,9 +365,6 @@ static bool arr_set(uint32_t arr)
 		}
 
 		/* Leave the required guard after the sampled counter value. */
-		if (MAX(arr, counter + LPTIM_GUARD_VALUE) > lptim_time_base) {
-			margin_violation+=100;
-		}
 		arr = MAX(arr, counter + LPTIM_GUARD_VALUE);
 		if (arr > lptim_time_base) {
 			autoreload_next = 0U;
@@ -556,10 +567,18 @@ void sys_clock_idle_enter(uint32_t ticks)
 	}
 }
 static int irq_count = 0;
+
+#ifdef ZERO_LATENCY
+ISR_DIRECT_DECLARE(lptim_irq_handler)
+#else
 static void lptim_irq_handler(const struct device *unused)
+#endif
 {
 
+#ifndef ZERO_LATENCY
 	ARG_UNUSED(unused);
+#endif
+
 	uint32_t autoreload = LL_LPTIM_GetAutoReload(LPTIM);
 	bool arrm = arrm_state_get();
 	bool arrok = (LL_LPTIM_IsActiveFlag_ARROK(LPTIM) != 0) &&
@@ -583,6 +602,12 @@ static void lptim_irq_handler(const struct device *unused)
 
 		timer_core_announce_from(key);
 	}
+#ifdef ZERO_LATENCY
+	ISR_DIRECT_PM();
+	/* Ask the kernel to check if scheduling decision should be made. If the
+	   ISR is for a zero-latency IRQ then the return value must always be 0. */
+	return 0;
+#endif
 }
 
 uint32_t sys_clock_cycle_get_32(void)
@@ -710,11 +735,17 @@ static int sys_clock_driver_init_hw(void)
 	if (err < 0) {
 		return -EIO;
 	}
-
+#ifdef ZERO_LATENCY
+	IRQ_DIRECT_CONNECT(DT_IRQN(LPTIM_SYSTIMER_NODE),
+			   15,
+			   lptim_irq_handler,
+			   IRQ_ZERO_LATENCY);
+#else
 	/* Clear the event flag and possible pending interrupt */
 	IRQ_CONNECT(DT_IRQN(LPTIM_SYSTIMER_NODE),
 		    DT_IRQ(LPTIM_SYSTIMER_NODE, priority),
 		    lptim_irq_handler, 0, 0);
+#endif
 	irq_enable(DT_IRQN(LPTIM_SYSTIMER_NODE));
 
 	lptim_enable_exti_wakeup();
@@ -810,7 +841,7 @@ void stm32_clock_control_standby_exit(void)
 	}
 #endif /* CONFIG_STM32_LPTIM_STDBY_TIMER */
 }
-
+volatile uint32_t wakeup_cnt = 0;
 void sys_clock_idle_exit(void)
 {
 	lptim_clock_restore();
@@ -884,6 +915,7 @@ void sys_clock_idle_exit(void)
 
 		/* We've already performed all needed operations */
 		timeout_stdby = false;
+		wakeup_cnt++;
 	}
 #endif /* CONFIG_STM32_LPTIM_STDBY_TIMER */
 }
