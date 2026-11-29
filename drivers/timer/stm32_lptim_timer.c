@@ -807,7 +807,7 @@ void stm32_clock_control_standby_exit(void)
 	}
 #endif /* CONFIG_STM32_LPTIM_STDBY_TIMER */
 }
-
+volatile uint32_t wakeup_cnt = 0;
 void sys_clock_idle_exit(void)
 {
 	lptim_clock_restore();
@@ -888,6 +888,7 @@ void sys_clock_idle_exit(void)
 
 		/* We've already performed all needed operations */
 		timeout_stdby = false;
+		wakeup_cnt++;
 	}
 #endif /* CONFIG_STM32_LPTIM_STDBY_TIMER */
 }
