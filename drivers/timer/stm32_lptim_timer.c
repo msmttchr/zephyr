@@ -21,9 +21,19 @@
 #include <zephyr/drivers/counter.h>
 #include <zephyr/drivers/reset.h>
 #include <zephyr/pm/pm.h>
+#include <zephyr/tracing/tracing.h>
 
 #include <zephyr/spinlock.h>
 
+#ifdef CONFIG_TRACING
+#undef TRACE_ARR_SET
+#undef TRACE_MARGIN_VIOLATIONS
+#undef TRACE_IRQ_HANDLER
+#undef TRACE_S2RAM_WKUP
+#undef TRACE_S2RAM_TIMINGS
+#undef TRACE_RTC_SET
+#undef TRACE_SET_TIMEOUT
+#endif /* CONFIG_TRACING */
 /* Define for grep-ability, even though this will not be used */
 #define DT_DRV_COMPAT st_stm32_lptim
 
@@ -338,6 +348,9 @@ static bool arr_set(uint32_t arr)
 {
 	uint32_t autoreload_current = LL_LPTIM_GetAutoReload(LPTIM);
 
+#ifdef TRACE_ARR_SET
+	sys_trace_named_event("arr_set_call", arr, autoreload_current);
+#endif
 	if ((arr == 0U) || (arr == autoreload_current)) {
 		autoreload_next = 0U;
 		return false;
@@ -374,6 +387,9 @@ static bool arr_set(uint32_t arr)
 				 LPTIM_GUARD_VALUE);
 			if (!match_safely_ahead) {
 				/* The upcoming timer interrupt will recompute ARR. */
+#ifdef TRACE_MARGIN_VIOLATIONS
+				sys_trace_named_event("MV", counter, autoreload_current);
+#endif
 				autoreload_next = 0U;
 				k_irq_unlock(key);
 				return false;
@@ -541,6 +557,12 @@ void sys_clock_idle_enter(uint32_t ticks)
 		k_irq_clear_pending(DT_IRQN(LPTIM_SYSTIMER_NODE));
 		/* Stop clocks for LPTIM, since RTC is used instead */
 		clock_control_off(clk_ctrl, (clock_control_subsys_t) &lptim_clk[0]);
+#ifdef TRACE_RTC_SET
+		sys_trace_named_event("RTC set", cfg.ticks, ticks);
+#endif
+#ifdef TRACE_S2RAM_TIMINGS
+		sys_trace_named_event("IDLE enter", stdby_timer_pre_stdby, accumulated_lptim_cnt+lptim_cnt_pre_stdby);
+#endif
 
 		return;
 	}
@@ -566,6 +588,9 @@ static void lptim_irq_handler(const struct device *unused)
 	bool arrm = arrm_state_get();
 	bool arrok = (LL_LPTIM_IsActiveFlag_ARROK(LPTIM) != 0) &&
 					(LL_LPTIM_IsEnabledIT_ARROK(LPTIM) != 0);
+#ifdef TRACE_IRQ_HANDLER
+	sys_trace_named_event("arr_irq", arrok + (arrm*10)+irq_count*1000, autoreload);
+#endif
 	if (arrok) {
 		autoreload_ready = true;
 		LL_LPTIM_ClearFlag_ARROK(LPTIM);
@@ -897,6 +922,12 @@ void sys_clock_idle_exit(void)
 			timer_core_announce_cycles64_from(key, wrap_32bit);
 		}
 
+#ifdef TRACE_S2RAM_TIMINGS
+		sys_trace_named_event("IDLE exit", stdby_timer_post, accumulated_lptim_cnt);
+#endif
+#ifdef TRACE_S2RAM_WKUP
+		sys_trace_named_event("s2ram wkup", stdby_timer_diff, lptim_cnt_pre_stdby);
+#endif
 		/* We've already performed all needed operations */
 		timeout_stdby = false;
 	}
