@@ -808,14 +808,29 @@ void stm32_clock_control_standby_exit(void)
 	}
 #endif /* CONFIG_STM32_LPTIM_STDBY_TIMER */
 }
+static inline uint32_t compute_stdby_timer_diff(uint32_t now, uint32_t last)
+{
+	uint32_t diff;
+
+	if (last > now) {
+		diff = (counter_get_top_value(stdby_timer) - last) +
+			now + 1;
+	} else {
+		diff = now - last;
+	}
+	return diff;
+}
 
 void sys_clock_idle_exit(void)
 {
+	static uint32_t last_stdby_timer_ticks;
+	static uint32_t last_lptim_ticks;
+	static bool first_time = true;
 	lptim_clock_restore();
 
 #ifdef CONFIG_STM32_LPTIM_STDBY_TIMER
 	if (timeout_stdby) {
-		uint64_t missed_lptim_cnt;
+		int64_t missed_lptim_cnt, delta_missed;
 		uint32_t stdby_timer_diff, stdby_timer_post;
 		static uint32_t counter_clock_freq;
 
@@ -845,20 +860,23 @@ void sys_clock_idle_exit(void)
 
 		/* Calculate how much time has passed since last measurement for standby timer */
 		/* Check IDLE timer overflow */
-		if (stdby_timer_pre_stdby > stdby_timer_post) {
-			stdby_timer_diff =
-				(counter_get_top_value(stdby_timer) - stdby_timer_pre_stdby) +
-				stdby_timer_post + 1;
-
+		if (first_time) {
+			first_time = false;
+			stdby_timer_diff = compute_stdby_timer_diff(stdby_timer_post, stdby_timer_pre_stdby);
+			delta_missed = lptim_cnt_pre_stdby;
 		} else {
-			stdby_timer_diff = stdby_timer_post - stdby_timer_pre_stdby;
+			stdby_timer_diff =
+				compute_stdby_timer_diff(stdby_timer_post, last_stdby_timer_ticks);
+			delta_missed = ((int64_t)last_lptim_ticks - accumulated_lptim_cnt);
 		}
 
 		/* Convert standby time in LPTIM cnt */
 		missed_lptim_cnt = ((uint64_t)lptim_clock_freq * stdby_timer_diff) /
 			counter_clock_freq;
-		/* Add the LPTIM cnt pre standby */
-		missed_lptim_cnt += lptim_cnt_pre_stdby;
+		missed_lptim_cnt += delta_missed;
+		accumulated_lptim_cnt += (uint32_t)missed_lptim_cnt;
+		last_lptim_ticks = accumulated_lptim_cnt;
+		last_stdby_timer_ticks = stdby_timer_post;
 
 		k_spinlock_key_t key = sys_clock_lock();
 
@@ -869,7 +887,6 @@ void sys_clock_idle_exit(void)
 		 * Next take care of upper 32 bit of missed_lptim_cnt using
 		 * timer_core_announce_cycles64_from
 		 */
-		accumulated_lptim_cnt += (uint32_t)missed_lptim_cnt;
 		timer_core_announce_from(key);
 
 		uint64_t wrap_32bit =
